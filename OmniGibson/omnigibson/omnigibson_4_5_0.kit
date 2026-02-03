@@ -9,7 +9,9 @@ keywords = ["experience", "app", "usd", "isaacsim"] # That makes it browsable in
 [dependencies]
 "isaacsim.exp.base" = {}
 "omni.flowusd" = {}
-"omni.kit.xr.profile.vr" = {}
+# XR extension removed from dependencies to prevent "failed to find gpu foundation devices" errors
+# XR can be enabled via command line arguments if needed: --/app/extensions/omni.kit.xr.profile.vr/enabled=true
+# "omni.kit.xr.profile.vr" = {}
 
 [settings.app]
 name = "OmniGibson"
@@ -43,3 +45,13 @@ registries = [
 [settings.app.extensions]
 pathStatCacheEnabled = false
 fsWatcherEnabled = false
+
+# Disable XR extensions by default to prevent errors
+[settings.exts."omni.kit.xr.core"]
+enabled = false
+
+[settings.exts."omni.kit.xr.profile.vr"]
+enabled = false
+
+[settings.exts."omni.kit.xr"]
+enabled = false

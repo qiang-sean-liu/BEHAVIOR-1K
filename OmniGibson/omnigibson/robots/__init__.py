@@ -15,7 +15,9 @@ from omnigibson.robots.r1pro import R1Pro
 from omnigibson.robots.robot_base import REGISTERED_ROBOTS, BaseRobot
 from omnigibson.robots.stretch import Stretch
 from omnigibson.robots.tiago import Tiago
+from omnigibson.robots.tienkung import TienKung
 from omnigibson.robots.turtlebot import Turtlebot
+from omnigibson.robots.unitree_g1 import UnitreeG1
 from omnigibson.robots.two_wheel_robot import TwoWheelRobot
 from omnigibson.robots.ur5e import UR5e
 from omnigibson.robots.vx300s import VX300S
@@ -39,8 +41,10 @@ __all__ = [
     "REGISTERED_ROBOTS",
     "Stretch",
     "Tiago",
+    "TienKung",
     "Turtlebot",
     "TwoWheelRobot",
+    "UnitreeG1",
     "UR5e",
     "VX300S",
 ]

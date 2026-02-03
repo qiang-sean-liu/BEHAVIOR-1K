@@ -229,6 +229,21 @@ def _launch_app():
     global_data_dir.mkdir(parents=True, exist_ok=True)
     sys.argv.append(f"--/app/tokens/omni_global_data={str(global_data_dir)}")
 
+    # Always disable XR extensions by default to prevent errors and segmentation faults
+    # XR extensions try to load CUDA libraries and GPU foundation devices that may not be available
+    # This causes "failed to find gpu foundation devices" errors even when XR is not needed
+    # XR can be explicitly enabled if needed via environment variable OMNIGIBSON_ENABLE_XR=1
+    if not os.getenv("OMNIGIBSON_ENABLE_XR", "0").lower() in ("true", "1", "t"):
+        xr_disable_args = [
+            "--/app/extensions/omni.kit.xr.core/disabled=true",
+            "--/app/extensions/omni.kit.xr.profile.vr/disabled=true",
+            "--/app/extensions/omni.kit.xr/disabled=true",
+        ]
+        # Only add if not already present
+        for arg in xr_disable_args:
+            if arg not in sys.argv:
+                sys.argv.append(arg)
+
     with launch_context(None):
         app = lazy.isaacsim.SimulationApp(config_kwargs, experience=str(kit_file_target.resolve(strict=True)))
 
@@ -736,9 +751,13 @@ def _launch_simulator(*args, **kwargs):
             )
             self._skybox.load(None)
             self._skybox.color = (1.07, 0.85, 0.61)
-            self._skybox.texture_file_path = os.path.join(
+            # Set texture file path only if it exists to avoid warnings
+            sky_texture_path = os.path.join(
                 get_dataset_path("omnigibson-robot-assets"), "models/background/sky.jpg"
             )
+            if os.path.exists(sky_texture_path):
+                self._skybox.texture_file_path = sky_texture_path
+            # If texture doesn't exist, skybox will use default color only (no warning)
 
         def get_sim_step_dt(self):
             """

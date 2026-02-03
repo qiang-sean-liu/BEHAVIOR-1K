@@ -1234,6 +1234,14 @@ def convert_urdf_to_usd(
             # Make it instanceable
             mesh_prim.SetInstanceable(_ALLOW_INSTANCING)
 
+    # Make root /visuals scope visible so link visuals that reference it (e.g. palm links) render.
+    # The URDF importer sets /visuals to invisible; referenced prims inherit that and do not render.
+    visuals_scope = side_stage.GetPrimAtPath("/visuals")
+    if visuals_scope.IsValid():
+        imageable = lazy.pxr.UsdGeom.Imageable(visuals_scope)
+        if imageable:
+            imageable.MakeVisible()
+
     # Flatten everything and save at the target location.
     side_stage.Save()
     del side_stage
@@ -2094,6 +2102,7 @@ def get_collision_approximation_for_urdf(
                     trimesh_mesh=tm,
                     method=method,
                     hull_count=hull_count,
+                    error_handling=(method == "coacd"),  # Enable error handling for CoACD to prevent segfaults
                 )
                 # Save and merge precomputed collision mesh
                 collision_filenames_and_scales = []
@@ -2461,11 +2470,14 @@ def import_og_asset_from_urdf(
     print("Converting obj URDF to USD...")
     og.launch()
     assert len(og.sim.scenes) == 0
+    # convert_urdf_to_usd expects dataset_name (string), not dataset_root (path)
+    # Since we're using custom_dataset, pass that as the dataset name
+    # The function will internally call get_dataset_path("custom_dataset") to get the path
     urdf_path, usd_path = convert_urdf_to_usd(
         urdf_path=urdf_path,
         obj_category=category,
         obj_model=model,
-        dataset_root=dataset_root,
+        dataset_name="custom_dataset",  # Changed from dataset_root to dataset_name
         use_omni_convex_decomp=False,  # We already pre-decomposed the values, so don' use omni convex decomp
         use_usda=use_usda,
         merge_fixed_joints=merge_fixed_joints,

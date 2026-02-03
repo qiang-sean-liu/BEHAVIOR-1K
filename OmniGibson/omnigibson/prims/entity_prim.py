@@ -209,30 +209,92 @@ class EntityPrim(XFormPrim):
                 # For rigid body objects, process Xforms as potential rigid links
                 # Mark this as a link to create (we'll determine exact class later)
                 links_to_create[link_name] = (PrimType.RIGID, prim)
-
-                # Also iterate through all children to infer joints and determine the children of those joints
-                # We will use this info to infer which link is the base link!
-                for child_prim in prim.GetChildren():
-                    if "joint" in child_prim.GetPrimTypeInfo().GetTypeName().lower():
-                        # Store the child target of this joint
-                        relationships = {r.GetName(): r for r in child_prim.GetRelationships()}
-                        # Only record if this is NOT a fixed link tying us to the world (i.e.: no target for body0)
-                        if len(relationships["physics:body0"].GetTargets()) > 0:
-                            joint_children.add(relationships["physics:body1"].GetTargets()[0].pathString.split("/")[-1])
-
             elif self._prim_type == PrimType.CLOTH and prim_type_name == "Mesh":
                 # For cloth objects, process Meshes as cloth links
                 links_to_create[link_name] = (PrimType.CLOTH, prim)
+
+        # Now search recursively through all children of the root prim to find joints
+        # (Joints may be in a separate "joints" scope, not as direct children of links)
+        def find_all_joints(root_prim):
+            """Recursively find all joint prims under root_prim."""
+            joints = []
+            children = list(root_prim.GetChildren())
+            while children:
+                child_prim = children.pop()
+                children.extend(child_prim.GetChildren())
+                prim_type = child_prim.GetPrimTypeInfo().GetTypeName()
+                if "Joint" in prim_type:
+                    joints.append(child_prim)
+            return joints
+
+        # Find all joints in the hierarchy
+        all_joints = find_all_joints(self._prim)
+        print(f"[EntityPrim] Found {len(all_joints)} joints for {self.name}")
+        for joint_prim in all_joints:
+            # Get the body0 and body1 relationships
+            try:
+                body0_rel = joint_prim.GetRelationship("physics:body0")
+                body1_rel = joint_prim.GetRelationship("physics:body1")
+                if body0_rel and body1_rel:
+                    body0_targets = body0_rel.GetTargets()
+                    body1_targets = body1_rel.GetTargets()
+                    # Only record if this is NOT a fixed link tying us to the world (i.e.: has targets for both body0 and body1)
+                    if len(body0_targets) > 0 and len(body1_targets) > 0:
+                        # Extract link name from body1 path (child link)
+                        body0_path = body0_targets[0].pathString
+                        body1_path = body1_targets[0].pathString
+                        body0_link_name = body0_path.split("/")[-1]
+                        body1_link_name = body1_path.split("/")[-1]
+                        joint_children.add(body1_link_name)
+                        print(f"[EntityPrim] Joint {joint_prim.GetName()}: {body0_link_name} -> {body1_link_name}")
+            except Exception as e:
+                # Skip joints that don't have proper relationships
+                print(f"[EntityPrim] Skipping joint {joint_prim.GetName()}: {e}")
+                pass
+        
+        print(f"[EntityPrim] Joint children: {joint_children}")
+        print(f"[EntityPrim] Links to create: {list(links_to_create.keys())}")
 
         # Infer the correct root link name -- this corresponds to whatever link does not have any joint existing
         # in the children joints
         valid_root_links = list(set(links_to_create.keys()) - joint_children)
 
-        assert len(valid_root_links) == 1, (
-            f"Exactly one single root link should have been found for {self.name}, "
-            f"but found none/multiple instead: {valid_root_links}"
-        )
-        self._root_link_name = valid_root_links[0] if len(valid_root_links) == 1 else "base_link"
+        # Check if root_link_name is explicitly specified in load_config
+        if self._load_config is not None and "root_link_name" in self._load_config:
+            specified_root = self._load_config["root_link_name"]
+            if specified_root not in links_to_create.keys():
+                raise ValueError(
+                    f"Specified root_link_name '{specified_root}' not found in links for {self.name}. "
+                    f"Available links: {list(links_to_create.keys())}"
+                )
+            self._root_link_name = specified_root
+        elif len(valid_root_links) == 1:
+            # Auto-detect: exactly one root link found
+            self._root_link_name = valid_root_links[0]
+        elif len(valid_root_links) == 0:
+            # No root links found - this shouldn't happen for a valid robot
+            raise ValueError(
+                f"No root link found for {self.name}. All links appear to be children of joints."
+            )
+        else:
+            # Multiple root links found - try to use a preferred one if available
+            # Check if any of the valid root links match common base link names
+            preferred_names = ["pelvis", "base_link", "base", "root_link", "world"]
+            preferred_root = None
+            for preferred_name in preferred_names:
+                if preferred_name in valid_root_links:
+                    preferred_root = preferred_name
+                    break
+            
+            if preferred_root is not None:
+                self._root_link_name = preferred_root
+            else:
+                # No preferred name found - raise error with helpful message
+                raise ValueError(
+                    f"Multiple root links found for {self.name}: {valid_root_links}. "
+                    f"Please specify 'root_link_name' in load_config to disambiguate. "
+                    f"Available links: {list(links_to_create.keys())}"
+                )
 
         # Now actually create the links with appropriate classes
         self._links = dict()

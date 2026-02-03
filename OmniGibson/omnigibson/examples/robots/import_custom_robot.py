@@ -2,14 +2,84 @@
 Helper script to download BEHAVIOR-1K dataset and assets.
 """
 
+import os
+import sys
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from pathlib import Path
+
+# Check if headless is requested via environment variable (must be done before omnigibson imports)
+# This allows users to control RTX/XR disabling via environment variable
+headless_env = os.getenv("OMNIGIBSON_HEADLESS", "").lower() in ("true", "1", "t")
+
+# Determine if RTX/XR should be disabled
+# Default: disable for safety (URDF import doesn't need RTX/XR, and they can cause crashes)
+# Users can override by setting OMNIGIBSON_DISABLE_RTX=0 or OMNIGIBSON_DISABLE_XR=0
+def should_disable_feature(env_var_name, default=True):
+    """Check if a feature should be disabled based on environment variable."""
+    env_val = os.getenv(env_var_name, "").lower()
+    if env_val in ("false", "0", "no", "n"):
+        return False
+    elif env_val in ("true", "1", "yes", "y"):
+        return True
+    else:
+        return default  # Default behavior if not explicitly set
+
+should_disable_rtx = headless_env or should_disable_feature("OMNIGIBSON_DISABLE_RTX", default=True)
+should_disable_xr = headless_env or should_disable_feature("OMNIGIBSON_DISABLE_XR", default=True)
+
+# Set environment variables for RTX/XR disabling if needed
+if should_disable_rtx:
+    os.environ["RTX_DRIVER_VERIFICATION"] = "0"
+    os.environ["OMNI_DISABLE_RTX"] = "1"
+    os.environ["CARB_DISABLE_RTX"] = "1"
+
+os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"  # Always accept EULA to avoid prompts
+
+# Isaac Sim arguments that need to be passed to the app
+# These will be added back to sys.argv after Click processes its arguments
+ISAAC_SIM_ARGS = []
+if should_disable_xr:
+    ISAAC_SIM_ARGS.extend([
+        "--/app/extensions/omni.kit.xr.core/disabled=true",
+        "--/app/extensions/omni.kit.xr.profile.vr/disabled=true",
+        "--/app/extensions/omni.kit.xr/disabled=true",
+    ])
+if should_disable_rtx:
+    ISAAC_SIM_ARGS.extend([
+        "--/rtx/verifyDriverVersion/enabled=false",
+        "--/rtx/enabled=false",
+    ])
+
+# Filter out Isaac Sim arguments from sys.argv before Click processes them
+# Click will try to parse these as Click options, causing errors
+original_argv = sys.argv[:]
+if ISAAC_SIM_ARGS:
+    isaac_arg_prefixes = [arg.split("=")[0] for arg in ISAAC_SIM_ARGS]
+    # Filter out any arguments that start with Isaac Sim argument prefixes
+    filtered_argv = [sys.argv[0]]  # Keep the script name
+    for arg in sys.argv[1:]:
+        # Check if this argument matches any Isaac Sim argument prefix
+        is_isaac_arg = any(arg.startswith(prefix) for prefix in isaac_arg_prefixes)
+        if not is_isaac_arg:
+            filtered_argv.append(arg)
+    sys.argv = filtered_argv
+
+# Set headless environment variables if requested
+if headless_env:
+    os.environ["OMNIGIBSON_HEADLESS"] = "1"
+    os.environ["DISPLAY"] = ""
+    os.environ["ISAAC_SIM_HEADLESS"] = "1"
 
 import click
 import torch as th
 import yaml
 from addict import Dict
+
+# Add Isaac Sim arguments back to sys.argv before importing omnigibson
+# (Click has already been imported, but arguments are processed when command is invoked)
+# We need them before omnigibson imports, so add them now
+sys.argv.extend(ISAAC_SIM_ARGS)
 
 import omnigibson as og
 import omnigibson.lazy as lazy
@@ -21,6 +91,7 @@ from omnigibson.utils.asset_conversion_utils import (
     find_all_prim_children_with_type,
     import_og_asset_from_urdf,
 )
+from omnigibson.utils.asset_utils import get_dataset_path
 from omnigibson.utils.python_utils import assert_valid_key
 from omnigibson.utils.usd_utils import create_joint, create_primitive_mesh
 
@@ -833,7 +904,10 @@ def create_curobo_cfgs(robot_prim, robot_urdf_path, curobo_cfg, root_link, save_
             yaml.dump({"robot_cfg": {"kinematics": arm_only_no_torso_cfg}}, f)
 
 
-@click.command(help=_DOCSTRING)
+@click.command(
+    help=_DOCSTRING,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True}
+)
 @click.option(
     "--config",
     required=True,
@@ -846,9 +920,11 @@ def import_custom_robot(config):
         cfg = Dict(yaml.load(f, yaml.Loader))
 
     # Convert URDF -> USD
+    dataset_root = get_dataset_path("custom_dataset")
     urdf_path, usd_path, prim = import_og_asset_from_urdf(
         category="robot",
         model=cfg.name,
+        dataset_root=dataset_root,
         urdf_path=cfg.urdf_path,
         collision_method=cfg.collision.decompose_method,
         coacd_links=cfg.collision.coacd_links,
@@ -933,12 +1009,16 @@ def import_custom_robot(config):
     com_attr.Set(com)
 
     # Grab all of the root prim's nested children and joints, and modify their offsets based on AABB z-lower bound
-    root_meshes = find_all_meshes(root_prim=articulation_root_prim)
-    for mesh in root_meshes:
-        translate_attr = mesh.GetAttribute("xformOp:translate")
-        local_pos = translate_attr.Get()
-        local_pos[2] -= z_offset
-        translate_attr.Set(local_pos)
+    # Root (defined by URDF importer as the first link) link is not shifted (see below), so its meshes should not be shifted either.
+    # otherwise, the pelvis visual would float and appear detached. For detailed explanation, see IMPORT_Z_OFFSET_ROOT_LINK_EXPLAINED.md
+    
+    # root_meshes = find_all_meshes(root_prim=articulation_root_prim)
+    # for mesh in root_meshes:
+    #     translate_attr = mesh.GetAttribute("xformOp:translate")
+    #     local_pos = translate_attr.Get()
+    #     local_pos[2] -= z_offset
+    #     translate_attr.Set(local_pos)
+
     root_joints = find_all_joints(root_prim=articulation_root_prim, only_articulated=False)
     root_prim_path = articulation_root_prim.GetPrimPath().pathString
     for joint in root_joints:

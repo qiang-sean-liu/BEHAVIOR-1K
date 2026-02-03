@@ -65,12 +65,94 @@ class XFormPrim(BasePrim):
         # Make sure all xforms have pose and scaling info
         # These only need to be done if we are creating this prim from scratch.
         # Pre-created OG objects' prims always have these things set up ahead of time.
-        if not self._xform_props_pre_loaded:
-            self._set_xform_properties()
+        # However, imported robots might be missing these properties even if xform_props_pre_loaded is True
+        prop_names = self.prim.GetPropertyNames()
+        has_translate = "xformOp:translate" in prop_names
+        has_orient = "xformOp:orient" in prop_names
+        has_scale = "xformOp:scale" in prop_names
+        
+        # If any xform properties are missing, we need to set them up
+        if not self._xform_props_pre_loaded or not (has_translate and has_orient and has_scale):
+            if not self._xform_props_pre_loaded:
+                # Full setup for new prims
+                self._set_xform_properties()
+            else:
+                # Partial setup for imported robots missing some properties
+                # Get current position/orientation if possible
+                try:
+                    current_position, current_orientation = self.get_position_orientation()
+                    # Convert tensors to Python floats if needed
+                    if isinstance(current_position, th.Tensor):
+                        current_position = current_position.tolist()
+                    if isinstance(current_orientation, th.Tensor):
+                        current_orientation = current_orientation.tolist()
+                except:
+                    current_position = [0.0, 0.0, 0.0]
+                    current_orientation = [0.0, 0.0, 0.0, 1.0]
+                
+                xformable = lazy.pxr.UsdGeom.Xformable(self.prim)
+                
+                # Create translate if missing
+                if not has_translate:
+                    xform_op_translate = xformable.AddXformOp(
+                        lazy.pxr.UsdGeom.XformOp.TypeTranslate,
+                        lazy.pxr.UsdGeom.XformOp.PrecisionDouble,
+                        "",
+                    )
+                    # Ensure position is a list of floats
+                    pos_list = [float(x) for x in current_position]
+                    xform_op_translate.Set(lazy.pxr.Gf.Vec3d(*pos_list))
+                
+                # Create orient if missing
+                if not has_orient:
+                    xform_op_orient = xformable.AddXformOp(
+                        lazy.pxr.UsdGeom.XformOp.TypeOrient,
+                        lazy.pxr.UsdGeom.XformOp.PrecisionDouble,
+                        "",
+                    )
+                    # Convert quaternion from [x, y, z, w] to [w, x, y, z] for USD
+                    if isinstance(current_orientation, (list, tuple)):
+                        orient_list = [current_orientation[3], current_orientation[0], current_orientation[1], current_orientation[2]]
+                    else:
+                        orient_list = [float(current_orientation[3]), float(current_orientation[0]), float(current_orientation[1]), float(current_orientation[2])]
+                    xform_op_orient.Set(lazy.pxr.Gf.Quatd(*orient_list))
+                
+                # Create scale if missing
+                if not has_scale:
+                    xform_op_scale = xformable.AddXformOp(
+                        lazy.pxr.UsdGeom.XformOp.TypeScale,
+                        lazy.pxr.UsdGeom.XformOp.PrecisionDouble,
+                        "",
+                    )
+                    xform_op_scale.Set(lazy.pxr.Gf.Vec3d([1.0, 1.0, 1.0]))
+                
+                # Set xform op order: translate, orient, scale
+                translate_op = lazy.pxr.UsdGeom.XformOp(self.prim.GetAttribute("xformOp:translate"))
+                orient_op = lazy.pxr.UsdGeom.XformOp(self.prim.GetAttribute("xformOp:orient"))
+                scale_op = lazy.pxr.UsdGeom.XformOp(self.prim.GetAttribute("xformOp:scale"))
+                xformable.SetXformOpOrder([translate_op, orient_op, scale_op])
 
         # Cache the original scale from the USD so that when EntityPrim sets the scale for each link (Rigid/ClothPrim),
         # the new scale is with respect to the original scale. XFormPrim's scale always matches the scale in the USD.
-        self.original_scale = th.tensor(self.get_attribute("xformOp:scale"))
+        # Handle case where xformOp:scale might not exist or be None (e.g., for imported robots)
+        try:
+            scale_attr = self.get_attribute("xformOp:scale")
+            if scale_attr is None:
+                # Attribute exists but has no value, set it to default
+                self.set_attribute("xformOp:scale", [1.0, 1.0, 1.0])
+                self.original_scale = th.tensor([1.0, 1.0, 1.0])
+            else:
+                self.original_scale = th.tensor(scale_attr)
+        except (AttributeError, RuntimeError):
+            # Attribute doesn't exist, create it
+            xformable = lazy.pxr.UsdGeom.Xformable(self.prim)
+            xform_op_scale = xformable.AddXformOp(
+                lazy.pxr.UsdGeom.XformOp.TypeScale,
+                lazy.pxr.UsdGeom.XformOp.PrecisionDouble,
+                "",
+            )
+            xform_op_scale.Set(lazy.pxr.Gf.Vec3d([1.0, 1.0, 1.0]))
+            self.original_scale = th.tensor([1.0, 1.0, 1.0])
 
         # Grab the attached material if it exists
         if self.has_material():
