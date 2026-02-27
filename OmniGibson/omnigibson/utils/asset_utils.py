@@ -129,6 +129,7 @@ def get_task_instance_path(scene_name):
     """
     task_instances_path = os.path.join(gm.DATA_PATH, "2025-challenge-task-instances")
     scenes_path = os.path.join(task_instances_path, "scenes")
+    os.makedirs(scenes_path, exist_ok=True)
     log.info("Scene name: {}".format(scene_name))
     if scene_name in os.listdir(scenes_path):
         return os.path.join(scenes_path, scene_name)

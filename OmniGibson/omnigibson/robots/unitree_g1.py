@@ -92,6 +92,10 @@ class UnitreeG1(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
             finger_dynamic_friction (None or float): If specified, specific dynamic friction to use for robot's fingers.
             kwargs (dict): Additional keyword arguments.
         """
+        # Support run_omnigibson_g1_with_gr00t.py --g1_usd_variant: when load_config["usd_path"] is set
+        # (e.g. to g1_29dof_with_hand_rev_1_0.usd for Isaac Lab parity), use it instead of default.
+        self._usd_path_override = (load_config or {}).get("usd_path")
+
         # Run super init
         super().__init__(
             relative_prim_path=relative_prim_path,
@@ -153,28 +157,39 @@ class UnitreeG1(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
         Returns:
             str: file path to the robot USD file.
         """
+        # Override when run_omnigibson_g1_with_gr00t.py sets load_config["usd_path"] for --g1_usd_variant
+        # (e.g. g1_29dof_with_hand_rev_1_0.usd for Isaac Lab parity, or unitree_g1.usda).
+        override = getattr(self, "_usd_path_override", None)
+        if override:
+            return override
+
         # Use unitree_g1 (with underscore) to match import config name
         model = "unitree_g1"
-        
-        # Primary location: omnigibson-robot-assets
+
+        # Prefer g1_29dof_with_hand_rev_1_0.usd when present (Isaac Lab parity)
+        rev_path = os.path.join(
+            get_dataset_path("omnigibson-robot-assets"),
+            f"models/{model}/usd/g1_29dof_with_hand_rev_1_0.usd"
+        )
+        if os.path.exists(rev_path):
+            return rev_path
+
+        # Primary location: unitree_g1.usda
         primary_path = os.path.join(
             get_dataset_path("omnigibson-robot-assets"),
             f"models/{model}/usd/{model}.usda"
         )
-        
-        # Check if file exists in primary location
         if os.path.exists(primary_path):
             return primary_path
-        
+
         # Fallback: custom_dataset location (if files haven't been moved yet)
         fallback_path = os.path.join(
             get_dataset_path("custom_dataset"),
             f"objects/robot/{model}/usd/{model}.usda"
         )
-        
         if os.path.exists(fallback_path):
             return fallback_path
-        
+
         # Return primary path even if it doesn't exist (will raise error later)
         return primary_path
 
@@ -378,22 +393,27 @@ class UnitreeG1(ManipulationRobot, LocomotionRobot, ActiveCameraRobot):
             finger_joints[arm].extend(hand_joints["middle"])
         return finger_joints
 
+    # Base link names for unitree_g1.usda (includes waist_support_link).
+    # g1_29dof_with_hand_rev_1_0.usd does not have waist_support_link; we filter by loaded links.
+    _BASE_LINK_NAMES_CANDIDATES = [
+        "pelvis",
+        "pelvis_contour_link",
+        "waist_yaw_link",
+        "waist_roll_link",
+        "torso_link",
+        "waist_support_link",  # only in unitree_g1.usda, not in g1_29dof_with_hand_rev_1_0.usd
+        "imu_in_torso",
+        "imu_in_pelvis",
+    ]
+
     @cached_property
     def base_link_names(self):
         """
         Returns:
-            list of str: List of link names that form the base of the robot
+            list of str: List of link names that form the base of the robot.
+            Only includes links that exist on the loaded USD (g1_29dof_with_hand_rev_1_0 has no waist_support_link).
         """
-        return [
-            "pelvis",
-            "pelvis_contour_link",
-            "waist_yaw_link",
-            "waist_roll_link",
-            "torso_link",
-            "waist_support_link",
-            "imu_in_torso",
-            "imu_in_pelvis",
-        ]
+        return [name for name in self._BASE_LINK_NAMES_CANDIDATES if name in self._links]
 
     @cached_property
     def leg_link_names(self):

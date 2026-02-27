@@ -296,11 +296,81 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             # Iterate through all objects and add them to the stage
             for obj_name, obj in self._init_objs.items():
                 obj.prebuild(stage)
+                # Apply scene layout (position, orientation) so the saved USD matches the floor plan.
+                # Without this, the prebuilt USD has all objects at default pose and looks wrong (e.g. equal-sized rooms).
+                if obj_name in self._init_state:
+                    prim_path = "/World" + obj._relative_prim_path
+                    prim = stage.GetPrimAtPath(prim_path)
+                    if prim.IsValid():
+                        pos = self._init_state[obj_name]["root_link"]["pos"]
+                        ori = self._init_state[obj_name]["root_link"]["ori"]
+                        pos = [float(p) for p in pos[:3]]
+                        ori = [float(o) for o in ori[:4]] if len(ori) >= 4 else [0.0, 0.0, 0.0, 1.0]
+                        xform = lazy.pxr.UsdGeom.Xformable(prim)
+                        if "xformOp:translate" not in prim.GetPropertyNames():
+                            xform.AddTranslateOp().Set(lazy.pxr.Gf.Vec3d(*pos))
+                        else:
+                            prim.GetAttribute("xformOp:translate").Set(lazy.pxr.Gf.Vec3d(*pos))
+                        # JSON quat is (x, y, z, w); Gf.Quatd is (w, x, y, z)
+                        quat = lazy.pxr.Gf.Quatd(ori[3], ori[0], ori[1], ori[2])
+                        if "xformOp:orient" not in prim.GetPropertyNames():
+                            xform.AddOrientOp().Set(quat)
+                        else:
+                            prim.GetAttribute("xformOp:orient").Set(quat)
 
             stage.Save()
             del stage
 
             PREBUILT_USDS[scene_file_path] = usd_path
+
+            # Optionally save scene USD to a user-specified path (optionally excluding categories e.g. ceilings)
+            save_path = os.environ.get("OMNIGIBSON_SAVE_SCENE_USD_TO")
+            if save_path:
+                save_path = os.path.expanduser(save_path)
+                os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+                exclude_cats_env = os.environ.get("OMNIGIBSON_SAVE_SCENE_EXCLUDE_CATEGORIES", "").strip().lower()
+                if exclude_cats_env:
+                    exclude_set = {s.strip() for s in exclude_cats_env.split(",") if s.strip()}
+                    log.info(f"Building export USD excluding categories: {exclude_set}")
+                    export_fd, export_usd_path = tempfile.mkstemp(
+                        os.path.basename(scene_file_path) + "_export.usd", dir=og.tempdir
+                    )
+                    os.close(export_fd)
+                    export_stage = lazy.pxr.Usd.Stage.CreateNew(export_usd_path)
+                    export_stage.DefinePrim("/World", "Xform")
+                    export_stage.SetDefaultPrim(export_stage.GetPrimAtPath("/World"))
+                    for obj_name, obj in self._init_objs.items():
+                        if getattr(obj, "category", None) in exclude_set:
+                            continue
+                        obj.prebuild(export_stage)
+                        if obj_name in self._init_state:
+                            prim_path = "/World" + obj._relative_prim_path
+                            prim = export_stage.GetPrimAtPath(prim_path)
+                            if prim.IsValid():
+                                pos = self._init_state[obj_name]["root_link"]["pos"]
+                                ori = self._init_state[obj_name]["root_link"]["ori"]
+                                pos = [float(p) for p in pos[:3]]
+                                ori = [float(o) for o in ori[:4]] if len(ori) >= 4 else [0.0, 0.0, 0.0, 1.0]
+                                xform = lazy.pxr.UsdGeom.Xformable(prim)
+                                if "xformOp:translate" not in prim.GetPropertyNames():
+                                    xform.AddTranslateOp().Set(lazy.pxr.Gf.Vec3d(*pos))
+                                else:
+                                    prim.GetAttribute("xformOp:translate").Set(lazy.pxr.Gf.Vec3d(*pos))
+                                quat = lazy.pxr.Gf.Quatd(ori[3], ori[0], ori[1], ori[2])
+                                if "xformOp:orient" not in prim.GetPropertyNames():
+                                    xform.AddOrientOp().Set(quat)
+                                else:
+                                    prim.GetAttribute("xformOp:orient").Set(quat)
+                    export_stage.Save()
+                    del export_stage
+                    shutil.copyfile(export_usd_path, save_path)
+                    try:
+                        os.remove(export_usd_path)
+                    except OSError:
+                        pass
+                else:
+                    shutil.copyfile(usd_path, save_path)
+                log.info(f"Saved scene USD to {save_path}")
 
         # Copy the prebuilt USD to a new path
         decrypted_fd, instance_usd_path = tempfile.mkstemp(os.path.basename(scene_file_path) + ".usd", dir=og.tempdir)
